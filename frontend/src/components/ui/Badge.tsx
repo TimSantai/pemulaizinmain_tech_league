@@ -1,0 +1,22 @@
+import type { HTMLAttributes, ReactNode } from 'react'
+import { cn } from '../../lib/cn'
+
+export type BadgeTone = 'neutral' | 'positive' | 'warning' | 'critical' | 'info'
+
+interface BadgeProps extends HTMLAttributes<HTMLSpanElement> {
+  tone?: BadgeTone
+  children: ReactNode
+}
+
+export function Badge({
+  tone = 'neutral',
+  className,
+  children,
+  ...props
+}: BadgeProps) {
+  return (
+    <span className={cn('badge', `badge--${tone}`, className)} {...props}>
+      {children}
+    </span>
+  )
+}

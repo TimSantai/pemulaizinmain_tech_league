@@ -1,0 +1,11 @@
+transaction_date,transaction_type,category,description,raw_amount
+2026-12-03,income,Wholesale Sales,Setoran Grosir Toko Maju Jaya,12500000.00
+2026-12-08,income,Wholesale Sales,Setoran Grosir Toko Berkah Abadi,15750000.50
+2026-12-14,income,Route Collection,Penjualan Rute Banyumas Utara,9800000.25
+2026-12-21,income,Wholesale Sales,Pelunasan Faktur Mitra Ritel Ajibarang,18450000.00
+2026-12-27,income,Route Collection,Setoran Kolektor Rute Sokaraja,7500000.25
+2026-12-05,expense,Inventory Restock,Pembelian Stok Sembako Gudang Utama,32000000.00
+2026-12-10,expense,Fleet Fuel & Logistics,Pembelian Solar Armada Distribusi,6850000.50
+2026-12-16,expense,Warehouse Operations,Biaya Lembur Bongkar Muat Gudang,4150000.25
+2026-12-22,expense,Fleet Fuel & Logistics,Biaya Tol dan BBM Rute Luar Kota,5400000.25
+2026-12-28,expense,Utilities & Admin,Pembayaran Listrik dan Internet Kantor,1600000.00

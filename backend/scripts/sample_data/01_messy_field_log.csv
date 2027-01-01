@@ -1,0 +1,26 @@
+transaction_date,transaction_type,category,description,raw_amount
+28/12/2026,income,Wholesale Sales,Setoran Toko Sumber Rejeki Rute Utara,Rp 2.450.000
+28/12/2026,income,Wholesale Sales,Setoran Toko Sumber Rejeki Rute Utara,Rp 2.450.000
+28 Des 2026,expense,Fleet Fuel & Logistics,Pembelian Solar Armada Box B-9412-KQA,350rb
+28 Des 2026,expense,Fleet Fuel & Logistics,Pembelian Solar Armada Box B-9412-KQA,350rb
+2026-12-27,income,Wholesale Sales,Penjualan Grosir Sembako Toko Maju Bersama,"Rp 1,2 jt"
+27/12/2026,income,Route Collection,Pelunasan Tagihan Masuk Rute Sokaraja,"1.850.000,00"
+27 Des 2026,expense,Warehouse Operations,Biaya Lembur Bongkar Muat Gudang Utama,750k
+2026-12-28,income,Wholesale Sales,Setoran Grosir Mitra Ritel Ajibarang,"Rp. 4.200.000,-"
+28-12-2026,expense,Fleet Fuel & Logistics,Beli BBM Solar Truk Engkel R-8821-FA,IDR 625.000
+29/12/2026,income,Route Collection,Setoran Penjualan Rute Wangon,"2,75 juta"
+29 Des 2026,expense,Inventory Restock,Pembelian Stok Minyak Goreng Gudang,Rp 8.500.000
+2026-12-29,expense,Utilities & Admin,Biaya Listrik dan Internet Gudang Barat,450rb
+29-12-2026,income,Wholesale Sales,Pembayaran Masuk Faktur Toko Sari Bumi,"3,4 jt"
+30/12/2026,expense,Fleet Maintenance,Biaya Servis Rem Armada Box B-9412-KQA,Rp 980.000
+30 Des 2026,income,Route Collection,Setoran Kolektor Rute Purbalingga,1950000
+2026-12-30,expense,Warehouse Operations,Pembelian Kardus dan Plastik Kemasan,320k
+30-12-2026,income,Wholesale Sales,Penjualan Partai Besar Toko Cahaya Baru,"Rp 5,6 jt"
+30/12/2026,expense,Fleet Fuel & Logistics,Biaya Ongkir Ekspedisi Tambahan Luar Kota,"1,15 juta"
+30 Des 2026,income,Route Collection,Pelunasan Nota Rute Banyumas Selatan,Rp 2.100rb
+2026-12-30,expense,Utilities & Admin,Biaya Operasional ATK Kantor Pusat,175000
+29/12/2026,income,,Setoran Rutin Toko Sumber Makmur Minggu 4,"Rp 3,25 jt"
+30/12/2026,expense,,Pengisian Solar SPBU Karangwangkal Shift Pagi,480rb
+29/12/2026,,,Transfer Pak H. Slamet tanpa nominal,
+30/12/2026,expense,Fleet Maintenance,Nota bengkel darurat belum lunas,TBD
+30 Des 2026,,,Titipan amplop gudang timur,Rp 500rb

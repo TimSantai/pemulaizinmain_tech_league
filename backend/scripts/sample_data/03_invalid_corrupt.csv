@@ -1,0 +1,4 @@
+wrong_header_alpha,wrong_header_beta,corrupt_payload
+not-a-valid-date,???,NaN
+2026-99-99,,---
+,,,

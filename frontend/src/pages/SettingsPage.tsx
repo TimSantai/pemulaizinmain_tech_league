@@ -12,6 +12,7 @@ import { Skeleton } from '../components/ui/Skeleton'
 import { useAuth } from '../hooks/authContext'
 import { buttonStyles } from '../lib/buttonStyles'
 import {
+  deleteAiProvider,
   fetchAiProviders,
   testAiProvider,
   updateAiProvider,
@@ -155,6 +156,21 @@ export function SettingsPage() {
     }
   }
 
+  async function handleDeleteProvider(provider: AIProviderRecord): Promise<void> {
+    setBusyId(provider.id)
+    setError(null)
+    setNotice(null)
+    try {
+      await deleteAiProvider(provider.id, getAccessToken)
+      setProviders((prev) => prev.filter((p) => p.id !== provider.id))
+      setNotice(`Removed provider ${provider.display_name}.`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete AI provider.')
+    } finally {
+      setBusyId(null)
+    }
+  }
+
   return (
     <div className="page-content">
       <PageHeader
@@ -248,8 +264,10 @@ export function SettingsPage() {
                     }`}
                   >
                     Test: {testResult.ok ? 'Connected' : 'Failed'} ({testResult.status}
-                    {testResult.latency_ms !== null ? ` · ${testResult.latency_ms}ms` : ''})
-                    {testResult.error ? ` — ${testResult.error}` : ''}
+                    {testResult.latency_ms !== null ? ` | ${testResult.latency_ms}ms` : ''})
+                    {testResult.message ?? testResult.error
+                      ? `: ${testResult.message ?? testResult.error}`
+                      : ''}
                   </p>
                 )}
 
@@ -300,6 +318,13 @@ export function SettingsPage() {
                           Clear DB key
                         </Button>
                       )}
+                      <Button
+                        disabled={isBusy}
+                        onClick={() => void handleDeleteProvider(provider)}
+                        variant="quiet"
+                      >
+                        Remove
+                      </Button>
                     </div>
                   </div>
                 )}

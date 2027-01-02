@@ -80,7 +80,49 @@ export interface AIProviderTestResponse {
   ok: boolean
   status: string
   latency_ms: number | null
-  error: string | null
+  message?: string | null
+  error?: string | null
+}
+
+export interface CreateAIProviderPayload {
+  slug: string
+  display_name: string
+  provider_type: 'gemini' | 'groq' | 'openai_compatible'
+  model_name: string
+  base_url?: string | null
+  api_key?: string | null
+  env_var_name?: string | null
+  priority?: number
+  is_enabled?: boolean
+}
+
+export interface ApproveActionResolution {
+  assigned_category?: string
+  transaction_type?: 'income' | 'expense'
+  keyword?: string
+  save_to_memory?: boolean
+  rule_description?: string
+}
+
+export interface ManualTransactionCreatePayload {
+  transaction_date?: string | null
+  transaction_type?: 'income' | 'expense' | null
+  category?: string | null
+  description: string
+  raw_amount?: string | null
+  amount?: number | null
+  source_file?: string
+}
+
+export interface ManualTransactionCreateResult {
+  id: string
+  upload_batch_id: string
+  validation_status: string
+  description: string
+  amount: number | null
+  transaction_date: string | null
+  transaction_type: string | null
+  category: string | null
 }
 
 function asString(value: unknown, fallback = ''): string {
@@ -100,8 +142,10 @@ function asNumber(value: unknown, fallback = 0): number {
 
 function mapTransactionStatus(rawStatus: string): TransactionStatus {
   const normalized = rawStatus.toLowerCase()
-  if (normalized === 'posted' || normalized === 'cleaned') return 'processed'
-  if (normalized === 'ambiguous' || normalized === 'raw' || normalized === 'duplicate') {
+  if (normalized === 'verified' || normalized === 'posted' || normalized === 'cleaned') {
+    return 'processed'
+  }
+  if (normalized === 'raw' || normalized === 'ambiguous' || normalized === 'duplicate') {
     return 'needs_review'
   }
   if (normalized === 'rejected') return 'rejected'
@@ -114,12 +158,14 @@ export function mapBackendTransaction(row: Record<string, unknown>): Transaction
       ? (row.raw_data as Record<string, unknown>)
       : {}
   const amount = Math.abs(asNumber(row.amount ?? rawData.amount ?? rawData.nominal, 0))
-  const txType = asString(row.type ?? rawData.type ?? 'expense').toLowerCase()
+  const txType = asString(
+    row.transaction_type ?? row.type ?? rawData.transaction_type ?? rawData.type ?? 'expense',
+  ).toLowerCase()
   return {
     id: asString(row.id),
     transactionDate: asString(
       row.transaction_date ?? rawData.date ?? rawData.tanggal ?? row.created_at,
-      '—',
+      '-',
     ).slice(0, 10),
     description: asString(
       row.description ?? rawData.description ?? rawData.keterangan,
@@ -128,7 +174,7 @@ export function mapBackendTransaction(row: Record<string, unknown>): Transaction
     amount,
     direction: txType === 'income' ? 'income' : 'expense',
     category: row.category ? asString(row.category) : null,
-    status: mapTransactionStatus(asString(row.status, 'raw')),
+    status: mapTransactionStatus(asString(row.validation_status ?? row.status, 'raw')),
     source: asString(row.source_file ?? 'upload'),
   }
 }
@@ -149,13 +195,16 @@ export function mapBackendPendingAction(row: Record<string, unknown>): PendingAc
     asString(payload.question) ||
     asString(payload.recommendation) ||
     asString(row.summary) ||
+    asString(row.reasoning) ||
     `${asString(row.action_type, 'action')} (${asString(row.id).slice(0, 8)})`
 
   return {
     id: asString(row.id),
     actionType: asString(row.action_type, 'approve_ledger'),
     summary,
-    requestedBy: asString(row.created_by ?? row.agent_name ?? 'PERLICA Agent'),
+    requestedBy: asString(
+      row.requested_by_agent ?? row.created_by ?? row.agent_name ?? 'PERLICA Agent',
+    ),
     requestedAt: asString(row.created_at, new Date().toISOString()),
     status,
   }
@@ -167,7 +216,7 @@ export function mapBackendEpisodicRule(row: Record<string, unknown>): EpisodicRu
   const desc = asString(row.rule_description)
   return {
     id: asString(row.id),
-    description: desc || `Keyword "${keyword}" → ${category}`,
+    description: desc || `Keyword "${keyword}" -> ${category}`,
     sourceActionId: asString(row.source_action_id ?? row.keyword ?? 'manual'),
     createdAt: asString(row.created_at, new Date().toISOString()),
     updatedAt: asString(row.updated_at ?? row.created_at, new Date().toISOString()),
@@ -182,15 +231,22 @@ export function mapBackendLedgerToGroups(
 
   for (const row of rows) {
     const journalId = asString(row.journal_id ?? row.id)
-    const entryDate = asString(row.entry_date ?? row.created_at, '—').slice(0, 10)
+    const entryDate = asString(row.entry_date ?? row.created_at, '-').slice(0, 10)
+    const entryType = asString(row.entry_type).toLowerCase()
+    const debit = entryType === 'debit' ? asNumber(row.amount, 0) : asNumber(row.debit, 0)
+    const credit = entryType === 'credit' ? asNumber(row.amount, 0) : asNumber(row.credit, 0)
+    const memoRaw = row.notes ?? row.memo
+    const memo = memoRaw ? asString(memoRaw) : null
+    const postedAtRaw = row.approved_at ?? row.created_at
+
     const line: LedgerLine = {
       id: asString(row.id),
       journalEntryId: journalId,
       accountCode: asString(row.account_code, '0000'),
       accountName: asString(row.account_name, 'General Account'),
-      debit: asNumber(row.debit, 0),
-      credit: asNumber(row.credit, 0),
-      memo: row.memo ? asString(row.memo) : null,
+      debit,
+      credit,
+      memo,
       transactionDate: entryDate,
     }
 
@@ -201,10 +257,10 @@ export function mapBackendLedgerToGroups(
       groups.set(journalId, {
         id: journalId,
         entryDate,
-        description: asString(row.memo ?? row.description ?? `Journal ${journalId.slice(0, 8)}`),
+        description: asString(memo ?? row.description ?? `Journal ${journalId.slice(0, 8)}`),
         reference: row.transaction_id ? asString(row.transaction_id).slice(0, 12) : null,
         lines: [line],
-        postedAt: row.created_at ? asString(row.created_at) : null,
+        postedAt: postedAtRaw ? asString(postedAtRaw) : null,
       })
     }
   }
@@ -215,24 +271,48 @@ export function mapBackendLedgerToGroups(
 export function mapBackendCashflowInsights(
   rows: Array<Record<string, unknown>>,
 ): CashflowInsight[] {
-  return rows.map((row) => {
+  return rows.flatMap((row) => {
     const income = asNumber(row.total_income, 0)
     const expense = asNumber(row.total_expense, 0)
-    const net = asNumber(row.net_cashflow, income - expense)
-    const start = asString(row.period_start, '—').slice(0, 10)
-    const end = asString(row.period_end, '—').slice(0, 10)
-    return {
-      id: asString(row.id ?? `${start}-${end}`),
-      title: `Period ${start.slice(0, 7)}`,
-      summary: asString(
-        row.causal_summary ??
-          `Income Rp ${income.toLocaleString('id-ID')} · Expense Rp ${expense.toLocaleString('id-ID')}`,
-      ),
-      periodStart: start,
-      periodEnd: end,
-      direction: net >= 0 ? 'net' : 'outflow',
-      amount: net,
-    }
+    const net = asNumber(row.net_profit ?? row.net_cashflow, income - expense)
+    const start = asString(row.start_date ?? row.period_start, '-').slice(0, 10)
+    const end = asString(row.end_date ?? row.period_end, '-').slice(0, 10)
+    const baseId = asString(row.id ?? `${start}-${end}`)
+    const periodLabel = asString(row.period_label, start.slice(0, 7))
+    const causalSummary = asString(
+      row.causal_summary ??
+        `Income Rp ${income.toLocaleString('id-ID')} | Expense Rp ${expense.toLocaleString('id-ID')}`,
+    )
+
+    return [
+      {
+        id: `${baseId}-inflow`,
+        title: `${periodLabel} Inflow`,
+        summary: `Total inflow Rp ${income.toLocaleString('id-ID')}`,
+        periodStart: start,
+        periodEnd: end,
+        direction: 'inflow' as const,
+        amount: income,
+      },
+      {
+        id: `${baseId}-outflow`,
+        title: `${periodLabel} Outflow`,
+        summary: `Total outflow Rp ${expense.toLocaleString('id-ID')}`,
+        periodStart: start,
+        periodEnd: end,
+        direction: 'outflow' as const,
+        amount: expense,
+      },
+      {
+        id: `${baseId}-net`,
+        title: `${periodLabel} Net Profit`,
+        summary: causalSummary,
+        periodStart: start,
+        periodEnd: end,
+        direction: 'net' as const,
+        amount: net,
+      },
+    ]
   })
 }
 
@@ -299,6 +379,23 @@ export async function fetchTransactionsList(
   return (res.data?.data ?? []).map(mapBackendTransaction)
 }
 
+export async function createManualTransaction(
+  payload: ManualTransactionCreatePayload,
+  getAccessToken: AccessTokenProvider,
+): Promise<ManualTransactionCreateResult> {
+  const res = await apiRequest<BackendEnvelope<ManualTransactionCreateResult>>(
+    `${API_BASE_URL}/transactions`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      getAccessToken,
+    },
+  )
+  if (!res.data?.data) throw new Error('Manual transaction creation returned empty payload.')
+  return res.data.data
+}
+
 export async function fetchPendingActionsList(
   getAccessToken: AccessTokenProvider,
 ): Promise<PendingAction[]> {
@@ -312,11 +409,12 @@ export async function fetchPendingActionsList(
 export async function approvePendingAction(
   actionId: string,
   getAccessToken: AccessTokenProvider,
+  resolution?: ApproveActionResolution,
 ): Promise<void> {
   await apiRequest(`${API_BASE_URL}/agent/approve/${encodeURIComponent(actionId)}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({}),
+    body: JSON.stringify(resolution ?? {}),
     getAccessToken,
   })
 }
@@ -363,6 +461,16 @@ export async function saveEpisodicMemoryRule(
   )
   if (!res.data?.data) throw new Error('Rule creation returned empty payload.')
   return mapBackendEpisodicRule(res.data.data)
+}
+
+export async function deleteEpisodicMemoryRule(
+  ruleId: string,
+  getAccessToken: AccessTokenProvider,
+): Promise<void> {
+  await apiRequest(`${API_BASE_URL}/episodic-memory/rules/${encodeURIComponent(ruleId)}`, {
+    method: 'DELETE',
+    getAccessToken,
+  })
 }
 
 export async function fetchLedgerGroups(
@@ -429,6 +537,30 @@ export async function fetchAiProviders(
     getAccessToken,
   })
   return res.data ?? []
+}
+
+export async function createAiProvider(
+  payload: CreateAIProviderPayload,
+  getAccessToken: AccessTokenProvider,
+): Promise<AIProviderRecord> {
+  const res = await apiRequest<AIProviderRecord>(`${API_BASE_URL}/ai-providers`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    getAccessToken,
+  })
+  if (!res.data) throw new Error('Provider creation returned empty payload.')
+  return res.data
+}
+
+export async function deleteAiProvider(
+  providerId: string,
+  getAccessToken: AccessTokenProvider,
+): Promise<void> {
+  await apiRequest(`${API_BASE_URL}/ai-providers/${encodeURIComponent(providerId)}`, {
+    method: 'DELETE',
+    getAccessToken,
+  })
 }
 
 export async function updateAiProvider(

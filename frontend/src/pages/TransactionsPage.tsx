@@ -151,7 +151,16 @@ export function TransactionsPage() {
     setError(null)
     setIsHealing(true)
     try {
-      const healed = await runDataHealing(lastParsedRows, getAccessToken)
+      const enrichedRows: Array<Record<string, unknown>> = lastParsedRows.map((row, index) => {
+        const persistedId = uploadResult?.transaction_ids[index]
+        const batchId = uploadResult?.upload_batch_id
+        return {
+          ...row,
+          ...(persistedId ? { id: persistedId } : {}),
+          ...(batchId ? { upload_batch_id: batchId } : {}),
+        }
+      })
+      const healed = await runDataHealing(enrichedRows, getAccessToken)
       setHealResult(healed)
       await loadTransactions()
     } catch (healErr) {
@@ -312,7 +321,7 @@ export function TransactionsPage() {
                     {tx.transactionDate}
                   </td>
                   <td className="text-sm text-[var(--text-primary)]">{tx.description}</td>
-                  <td className="text-sm text-[var(--text-secondary)]">{tx.category ?? '—'}</td>
+                  <td className="text-sm text-[var(--text-secondary)]">{tx.category ?? '-'}</td>
                   <td className="text-sm text-[var(--text-secondary)]">{tx.source}</td>
                   <MoneyCell amount={tx.direction === 'expense' ? -tx.amount : tx.amount} />
                   <td>

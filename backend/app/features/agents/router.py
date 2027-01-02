@@ -11,7 +11,7 @@ from typing import Annotated, Any
 
 import openpyxl
 import structlog
-from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile, status
 from fastapi.responses import StreamingResponse
 
 from app.agents.graph import PerlicaOrchestrator
@@ -26,6 +26,8 @@ from app.features.agents.schemas import (
     EpisodicMemoryRuleResponse,
     HealRequest,
     HealResponse,
+    ManualTransactionCreateRequest,
+    ManualTransactionResponse,
     PlanRequest,
     PlanResponse,
     RejectActionRequest,
@@ -251,6 +253,51 @@ async def reject_action(
     )
 
 
+@router.post(
+    "/transactions",
+    response_model=ApiResponse[ManualTransactionResponse],
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_manual_transaction(
+    body: ManualTransactionCreateRequest,
+    request: Request,
+    user: CurrentUser,
+    orchestrator: OrchestratorDep,
+) -> ApiResponse[ManualTransactionResponse]:
+    """Create a single manual field transaction row stored as raw_data with status 'raw'."""
+    _check_role(user, UPLOAD_ALLOWED_ROLES)
+    raw_amount = body.raw_amount if body.raw_amount is not None else (
+        str(body.amount) if body.amount is not None else None
+    )
+    raw_row: dict[str, Any] = {
+        "transaction_date": body.transaction_date,
+        "transaction_type": body.transaction_type,
+        "category": body.category,
+        "description": body.description.strip(),
+        "raw_amount": raw_amount,
+    }
+    batch_id = uuid.uuid4()
+    stored = await orchestrator.db_tools.backend.insert_raw_transactions(
+        uploaded_by=user.user_id,
+        upload_batch_id=batch_id,
+        source_file=body.source_file.strip() or "manual_entry",
+        rows=[raw_row],
+    )
+    created = stored[0]
+    return ApiResponse(
+        success=True,
+        data=ManualTransactionResponse(
+            id=str(created["id"]),
+            upload_batch_id=str(batch_id),
+            source_file=str(created.get("source_file") or body.source_file),
+            description=body.description.strip(),
+            raw_amount=raw_amount,
+            validation_status=str(created.get("validation_status") or "raw"),
+        ),
+        meta=_meta(request),
+    )
+
+
 @router.get("/transactions", response_model=ApiResponse[list[dict[str, Any]]])
 async def list_transactions(
     request: Request,
@@ -455,6 +502,24 @@ async def save_episodic_memory_rule(
         ),
         meta=_meta(request),
     )
+
+
+@router.delete(
+    "/episodic-memory/rules/{rule_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def delete_episodic_memory_rule(
+    rule_id: uuid.UUID,
+    user: CurrentUser,
+    orchestrator: OrchestratorDep,
+) -> Response:
+    """Delete an episodic memory keyword rule (owner/ops_manager) and record audit_logs."""
+    _check_role(user, APPROVAL_ALLOWED_ROLES)
+    await orchestrator.db_tools.delete_confirmed_rule(
+        rule_id=rule_id,
+        actor_id=user.user_id,
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/agent/runs/{run_id}/stream")

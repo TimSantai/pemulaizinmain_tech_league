@@ -97,6 +97,27 @@ class TransactionUploadResponse(BaseModel):
     transaction_ids: list[str]
 
 
+class ManualTransactionCreateRequest(BaseModel):
+    """Single-row manual transaction payload for field staff daily entry."""
+
+    transaction_date: str | None = Field(default=None, max_length=40)
+    transaction_type: str | None = Field(default=None, max_length=20)
+    category: str | None = Field(default=None, max_length=100)
+    description: str = Field(min_length=1, max_length=1000)
+    raw_amount: str | None = Field(default=None, max_length=60)
+    amount: Decimal | None = Field(default=None, gt=0)
+    source_file: str = Field(default="manual_entry", max_length=255)
+
+
+class ManualTransactionResponse(BaseModel):
+    id: str
+    upload_batch_id: str
+    source_file: str
+    description: str
+    raw_amount: str | None = None
+    validation_status: str = "raw"
+
+
 class ApproveActionRequest(BaseModel):
     """Optional clarification resolution; reviewer identity is NEVER accepted from request body."""
 

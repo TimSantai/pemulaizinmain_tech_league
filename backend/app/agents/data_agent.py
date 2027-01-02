@@ -274,8 +274,16 @@ def make_data_engineer_node(
             # 4. Validated row — check duplicate
             assert parsed_date is not None and parsed_amount is not None and tx_type is not None
             dedup_key = (parsed_date.isoformat(), str(parsed_amount), description.lower())
+            persisted_id: str | None = None
+            if row.get("id"):
+                try:
+                    persisted_id = str(uuid.UUID(str(row["id"])))
+                except ValueError:
+                    persisted_id = None
             normalized_tx = {
-                "id": str(row.get("id") or uuid.uuid4()),
+                "id": persisted_id or str(uuid.uuid4()),
+                "_persisted_id": persisted_id,
+                "upload_batch_id": row.get("upload_batch_id"),
                 "transaction_date": parsed_date.isoformat(),
                 "transaction_type": tx_type,
                 "category": category,
@@ -284,7 +292,7 @@ def make_data_engineer_node(
                 "amount": str(parsed_amount),
                 "currency": "IDR",
                 "validation_status": "cleaned",
-                "cleaning_notes": row.get("cleaning_notes") or "Dinormalisasi secara deterministik.",
+                "cleaning_notes": row.get("cleaning_notes") or "Normalized deterministically.",
             }
             if dedup_key in seen_keys:
                 normalized_tx["validation_status"] = "duplicate"
@@ -319,7 +327,80 @@ def make_data_engineer_node(
                 "trace_events": [e.model_dump() for e in trace_broker.get_events(run_id)],
             }
 
-        # Terminal pass: stage HITL pending actions (NEVER write to ledger directly)
+        # Terminal pass: persist healed status for existing transactions & stage HITL actions
+        persisted_updates: list[dict[str, Any]] = []
+        detected_batch_id: uuid.UUID | None = None
+
+        for tx in cleaned:
+            p_id = tx.pop("_persisted_id", None)
+            batch_raw = tx.pop("upload_batch_id", None)
+            if detected_batch_id is None and batch_raw:
+                try:
+                    detected_batch_id = uuid.UUID(str(batch_raw))
+                except ValueError:
+                    detected_batch_id = None
+            if p_id is not None:
+                persisted_updates.append(
+                    {
+                        "id": p_id,
+                        "transaction_date": tx["transaction_date"],
+                        "transaction_type": tx["transaction_type"],
+                        "category": tx["category"],
+                        "description": tx["description"],
+                        "amount": tx["amount"],
+                        "validation_status": "cleaned",
+                        "cleaning_notes": tx.get("cleaning_notes"),
+                    }
+                )
+            tx["_target_tx_uuid"] = uuid.UUID(p_id) if p_id is not None else None
+
+        for dup in duplicates:
+            p_id = dup.pop("_persisted_id", None)
+            dup.pop("upload_batch_id", None)
+            if p_id is not None:
+                persisted_updates.append(
+                    {
+                        "id": p_id,
+                        "validation_status": "duplicate",
+                        "cleaning_notes": "Flagged as duplicate during self-healing.",
+                    }
+                )
+
+        for item in ambiguous:
+            row_data = item["row"]
+            missing_fields = item["missing_fields"]
+            if row_data.get("id"):
+                try:
+                    amb_uuid = uuid.UUID(str(row_data["id"]))
+                    persisted_updates.append(
+                        {
+                            "id": str(amb_uuid),
+                            "validation_status": "ambiguous",
+                            "cleaning_notes": (
+                                f"Held as ambiguous after {retry_count} retries "
+                                f"(missing: {', '.join(missing_fields)})."
+                            ),
+                        }
+                    )
+                except ValueError:
+                    pass
+            if detected_batch_id is None and row_data.get("upload_batch_id"):
+                try:
+                    detected_batch_id = uuid.UUID(str(row_data["upload_batch_id"]))
+                except ValueError:
+                    detected_batch_id = None
+
+        if persisted_updates or detected_batch_id is not None:
+            await db_tools.backend.update_healed_transactions(
+                updates=persisted_updates,
+                upload_batch_id=detected_batch_id,
+                cleaned_count=len(cleaned),
+                ambiguous_count=len(ambiguous),
+                duplicate_count=len(duplicates),
+                retry_count=retry_count,
+            )
+
+        # Stage HITL pending actions (NEVER write to ledger directly)
         staged_actions = list(state.get("pending_actions") or [])
         run_uuid = uuid.UUID(run_id)
 
@@ -337,8 +418,8 @@ def make_data_engineer_node(
                 raw_row=row_data,
                 missing_fields=missing_fields,
                 reasoning=(
-                    f"Baris transaksi tetap ambigu setelah {retry_count} kali self-healing "
-                    f"(field kurang: {', '.join(missing_fields)}). Menunggu klarifikasi manusia."
+                    f"Transaction row remains ambiguous after {retry_count} self-healing retries "
+                    f"(missing fields: {', '.join(missing_fields)}). Awaiting human clarification."
                 ),
                 requested_by_agent="data_engineer",
                 target_transaction_id=target_id,
@@ -349,18 +430,18 @@ def make_data_engineer_node(
                 run_id=run_id,
                 agent="data_engineer",
                 event_type="pending_action_created",
-                summary=f"Menahan transaksi ambigu ke Approval Inbox (action_id={action['id']})",
+                summary=f"Staged ambiguous transaction to Approval Inbox (action_id={action['id']})",
                 metadata={"action_id": str(action["id"]), "action_type": "clarify_transaction"},
             )
 
         for tx in cleaned:
             lines = _build_balanced_journal_lines(tx)
-            target_id = uuid.UUID(tx["id"])
+            target_id = tx.pop("_target_tx_uuid", None)
             action = await db_tools.stage_ledger_approval(
                 lines=lines,
                 reasoning=(
-                    f"Draf jurnal berimbang (Debit = Kredit = Rp {tx['amount']}) untuk "
-                    f"'{tx['description']}' ({tx['category']}). Menunggu persetujuan owner/ops_manager."
+                    f"Balanced double-entry draft (Debit = Credit = IDR {tx['amount']}) for "
+                    f"'{tx['description']}' ({tx['category']}). Awaiting owner/ops_manager approval."
                 ),
                 requested_by_agent="data_engineer",
                 target_transaction_id=target_id,
@@ -371,7 +452,7 @@ def make_data_engineer_node(
                 run_id=run_id,
                 agent="data_engineer",
                 event_type="pending_action_created",
-                summary=f"Menyusun draf jurnal buku besar ke Approval Inbox (action_id={action['id']})",
+                summary=f"Staged balanced ledger draft to Approval Inbox (action_id={action['id']})",
                 metadata={"action_id": str(action["id"]), "action_type": "approve_ledger"},
             )
 

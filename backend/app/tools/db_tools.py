@@ -75,6 +75,24 @@ class DBBackend(Protocol):
         source_action_id: uuid.UUID | None = None,
     ) -> dict[str, Any]: ...
 
+    async def delete_episodic_memory_rule(
+        self,
+        *,
+        rule_id: uuid.UUID,
+        actor_id: uuid.UUID,
+    ) -> dict[str, Any]: ...
+
+    async def update_healed_transactions(
+        self,
+        *,
+        updates: list[dict[str, Any]],
+        upload_batch_id: uuid.UUID | None = None,
+        cleaned_count: int = 0,
+        ambiguous_count: int = 0,
+        duplicate_count: int = 0,
+        retry_count: int = 0,
+    ) -> int: ...
+
     async def record_agent_audit_log(
         self,
         *,
@@ -167,13 +185,15 @@ class PostgresDBBackend:
 
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         sql = (
-            "SELECT id, uploaded_by, transaction_date, transaction_type, category, "
+            "SELECT id, uploaded_by, upload_batch_id, transaction_date, transaction_type, category, "
             "description, raw_amount, amount, currency, source_file, validation_status, "
             "cleaning_notes, created_at "
             f"FROM public.transactions {where} ORDER BY transaction_date ASC NULLS LAST, created_at ASC"
         )
         async with self._pool.acquire() as conn:
-            rows = await conn.fetch(sql, *params)
+            async with conn.transaction():
+                await conn.execute("SET LOCAL ROLE service_role")
+                rows = await conn.fetch(sql, *params)
         return [dict(r) for r in rows]
 
     async def fetch_episodic_memory(self) -> list[dict[str, Any]]:
@@ -182,7 +202,9 @@ class PostgresDBBackend:
             "created_by, created_at FROM public.episodic_memory ORDER BY created_at DESC"
         )
         async with self._pool.acquire() as conn:
-            rows = await conn.fetch(sql)
+            async with conn.transaction():
+                await conn.execute("SET LOCAL ROLE service_role")
+                rows = await conn.fetch(sql)
         return [dict(r) for r in rows]
 
     async def fetch_cashflow_insights(self, limit: int = 6) -> list[dict[str, Any]]:
@@ -192,7 +214,9 @@ class PostgresDBBackend:
             "FROM public.cashflow_insights ORDER BY start_date DESC LIMIT $1"
         )
         async with self._pool.acquire() as conn:
-            rows = await conn.fetch(sql, limit)
+            async with conn.transaction():
+                await conn.execute("SET LOCAL ROLE service_role")
+                rows = await conn.fetch(sql, limit)
         return [dict(r) for r in rows]
 
     async def stage_pending_action(
@@ -277,6 +301,107 @@ class PostgresDBBackend:
                 )
         return dict(row)
 
+    async def delete_episodic_memory_rule(
+        self,
+        *,
+        rule_id: uuid.UUID,
+        actor_id: uuid.UUID,
+    ) -> dict[str, Any]:
+        delete_sql = (
+            "DELETE FROM public.episodic_memory WHERE id = $1 "
+            "RETURNING id, keyword, assigned_category"
+        )
+        audit_sql = (
+            "INSERT INTO public.audit_logs "
+            "(id, action_id, actor_type, actor_id, agent_name, event_name, details) "
+            "VALUES ($1, NULL, 'human', $2, NULL, 'EPISODIC_RULE_DELETED', $3::jsonb)"
+        )
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute("SET LOCAL ROLE service_role")
+                deleted = await conn.fetchrow(delete_sql, rule_id)
+                if deleted is None:
+                    raise NotFound(f"Episodic memory rule '{rule_id}' not found")
+                await conn.execute(
+                    audit_sql,
+                    uuid.uuid4(),
+                    actor_id,
+                    json.dumps(
+                        {
+                            "rule_id": str(deleted["id"]),
+                            "keyword": str(deleted["keyword"]),
+                            "assigned_category": str(deleted["assigned_category"]),
+                        }
+                    ),
+                )
+        return dict(deleted)
+
+    async def update_healed_transactions(
+        self,
+        *,
+        updates: list[dict[str, Any]],
+        upload_batch_id: uuid.UUID | None = None,
+        cleaned_count: int = 0,
+        ambiguous_count: int = 0,
+        duplicate_count: int = 0,
+        retry_count: int = 0,
+    ) -> int:
+        if not updates and upload_batch_id is None:
+            return 0
+        tx_sql = (
+            "UPDATE public.transactions SET "
+            "transaction_date = COALESCE($2::date, transaction_date), "
+            "transaction_type = COALESCE($3, transaction_type), "
+            "category = COALESCE($4, category), "
+            "description = COALESCE(NULLIF($5, ''), description), "
+            "amount = COALESCE($6::numeric(15,2), amount), "
+            "validation_status = $7, "
+            "cleaning_notes = COALESCE($8, cleaning_notes) "
+            "WHERE id = $1"
+        )
+        batch_sql = (
+            "UPDATE public.upload_batches SET "
+            "cleaned_rows = $2, ambiguous_rows = $3, duplicate_rows = $4, "
+            "heal_retry_count = $5, status = $6, completed_at = now() "
+            "WHERE id = $1"
+        )
+        updated_count = 0
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute("SET LOCAL ROLE service_role")
+                for item in updates:
+                    tx_date = (
+                        date.fromisoformat(str(item["transaction_date"]))
+                        if item.get("transaction_date")
+                        else None
+                    )
+                    amt = Decimal(str(item["amount"])) if item.get("amount") is not None else None
+                    res = await conn.execute(
+                        tx_sql,
+                        uuid.UUID(str(item["id"])),
+                        tx_date,
+                        item.get("transaction_type"),
+                        item.get("category"),
+                        item.get("description"),
+                        amt,
+                        str(item["validation_status"]),
+                        item.get("cleaning_notes"),
+                    )
+                    if res.endswith(" 1"):
+                        updated_count += 1
+                if upload_batch_id is not None:
+                    batch_status = "needs_clarification" if ambiguous_count > 0 else "completed"
+                    await conn.execute(
+                        batch_sql,
+                        upload_batch_id,
+                        cleaned_count,
+                        ambiguous_count,
+                        duplicate_count,
+                        min(max(retry_count, 0), 3),
+                        batch_status,
+                    )
+        return updated_count
+
     async def record_agent_audit_log(
         self,
         *,
@@ -314,6 +439,12 @@ class PostgresDBBackend:
         rows: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
         inserted: list[dict[str, Any]] = []
+        batch_sql = (
+            "INSERT INTO public.upload_batches "
+            "(id, uploaded_by, source_file, total_rows, status) "
+            "VALUES ($1, $2, $3, $4, 'processing') "
+            "ON CONFLICT (id) DO NOTHING"
+        )
         sql = (
             "INSERT INTO public.transactions "
             "(id, uploaded_by, upload_batch_id, source_file, row_number, raw_data, "
@@ -325,6 +456,13 @@ class PostgresDBBackend:
         async with self._pool.acquire() as conn:
             async with conn.transaction():
                 await conn.execute("SET LOCAL ROLE service_role")
+                await conn.execute(
+                    batch_sql,
+                    upload_batch_id,
+                    uploaded_by,
+                    source_file,
+                    len(rows),
+                )
                 for idx, raw_row in enumerate(rows, start=1):
                     tx_id = uuid.uuid4()
                     desc = str(raw_row.get("description") or raw_row.get("keterangan") or "")
@@ -361,7 +499,9 @@ class PostgresDBBackend:
             f"FROM public.pending_actions {where} ORDER BY created_at DESC"
         )
         async with self._pool.acquire() as conn:
-            rows = await conn.fetch(sql, *params)
+            async with conn.transaction():
+                await conn.execute("SET LOCAL ROLE service_role")
+                rows = await conn.fetch(sql, *params)
         return [dict(r) for r in rows]
 
     async def approve_pending_action(
@@ -428,7 +568,9 @@ class PostgresDBBackend:
             "FROM public.ledger ORDER BY entry_date DESC, journal_id, line_no ASC"
         )
         async with self._pool.acquire() as conn:
-            rows = await conn.fetch(sql)
+            async with conn.transaction():
+                await conn.execute("SET LOCAL ROLE service_role")
+                rows = await conn.fetch(sql)
         return [dict(r) for r in rows]
 
     async def list_audit_logs(
@@ -453,7 +595,9 @@ class PostgresDBBackend:
             f"FROM public.audit_logs {where} ORDER BY created_at DESC LIMIT ${len(params)}"
         )
         async with self._pool.acquire() as conn:
-            rows = await conn.fetch(sql, *params)
+            async with conn.transaction():
+                await conn.execute("SET LOCAL ROLE service_role")
+                rows = await conn.fetch(sql, *params)
         return [dict(r) for r in rows]
 
 
@@ -472,6 +616,7 @@ class InMemoryDBBackend:
         cashflow_insights: list[dict[str, Any]] | None = None,
     ) -> None:
         self.transactions: list[dict[str, Any]] = list(transactions or [])
+        self.upload_batches: list[dict[str, Any]] = []
         self.episodic_memory: list[dict[str, Any]] = list(episodic_memory or [])
         self.cashflow_insights: list[dict[str, Any]] = list(cashflow_insights or [])
         self.pending_actions: list[dict[str, Any]] = []
@@ -584,6 +729,82 @@ class InMemoryDBBackend:
         self.episodic_memory.append(rule)
         return rule
 
+    async def delete_episodic_memory_rule(
+        self,
+        *,
+        rule_id: uuid.UUID,
+        actor_id: uuid.UUID,
+    ) -> dict[str, Any]:
+        target_idx = next(
+            (i for i, r in enumerate(self.episodic_memory) if str(r.get("id")) == str(rule_id)),
+            None,
+        )
+        if target_idx is None:
+            raise NotFound(f"Episodic memory rule '{rule_id}' not found")
+        deleted = self.episodic_memory.pop(target_idx)
+        self.audit_logs.append(
+            {
+                "id": str(uuid.uuid4()),
+                "action_id": None,
+                "actor_type": "human",
+                "actor_id": str(actor_id),
+                "agent_name": None,
+                "event_name": "EPISODIC_RULE_DELETED",
+                "details": {
+                    "rule_id": str(deleted["id"]),
+                    "keyword": str(deleted["keyword"]),
+                    "assigned_category": str(deleted["assigned_category"]),
+                },
+                "created_at": datetime.now(UTC).isoformat(),
+            }
+        )
+        return deleted
+
+    async def update_healed_transactions(
+        self,
+        *,
+        updates: list[dict[str, Any]],
+        upload_batch_id: uuid.UUID | None = None,
+        cleaned_count: int = 0,
+        ambiguous_count: int = 0,
+        duplicate_count: int = 0,
+        retry_count: int = 0,
+    ) -> int:
+        by_id = {str(tx["id"]): tx for tx in self.transactions}
+        updated_count = 0
+        for item in updates:
+            target = by_id.get(str(item["id"]))
+            if target is None:
+                continue
+            if item.get("transaction_date") is not None:
+                target["transaction_date"] = str(item["transaction_date"])
+            if item.get("transaction_type") is not None:
+                target["transaction_type"] = str(item["transaction_type"])
+            if item.get("category") is not None:
+                target["category"] = str(item["category"])
+            if item.get("description"):
+                target["description"] = str(item["description"])
+            if item.get("amount") is not None:
+                target["amount"] = str(item["amount"])
+            target["validation_status"] = str(item["validation_status"])
+            if item.get("cleaning_notes") is not None:
+                target["cleaning_notes"] = str(item["cleaning_notes"])
+            updated_count += 1
+
+        if upload_batch_id is not None:
+            batch = next(
+                (b for b in self.upload_batches if str(b["id"]) == str(upload_batch_id)),
+                None,
+            )
+            if batch is not None:
+                batch["cleaned_rows"] = cleaned_count
+                batch["ambiguous_rows"] = ambiguous_count
+                batch["duplicate_rows"] = duplicate_count
+                batch["heal_retry_count"] = min(max(retry_count, 0), 3)
+                batch["status"] = "needs_clarification" if ambiguous_count > 0 else "completed"
+                batch["completed_at"] = datetime.now(UTC).isoformat()
+        return updated_count
+
     async def record_agent_audit_log(
         self,
         *,
@@ -615,6 +836,23 @@ class InMemoryDBBackend:
     ) -> list[dict[str, Any]]:
         inserted: list[dict[str, Any]] = []
         now = datetime.now(UTC).isoformat()
+        if not any(str(b["id"]) == str(upload_batch_id) for b in self.upload_batches):
+            self.upload_batches.append(
+                {
+                    "id": str(upload_batch_id),
+                    "uploaded_by": str(uploaded_by),
+                    "source_file": source_file,
+                    "total_rows": len(rows),
+                    "cleaned_rows": 0,
+                    "ambiguous_rows": 0,
+                    "duplicate_rows": 0,
+                    "failed_rows": 0,
+                    "heal_retry_count": 0,
+                    "status": "processing",
+                    "created_at": now,
+                    "completed_at": None,
+                }
+            )
         for idx, raw_row in enumerate(rows, start=1):
             rec = {
                 "id": str(uuid.uuid4()),
@@ -975,3 +1213,16 @@ class PerlicaDBTools:
             assigned_category=assigned_category,
         )
         return rule
+
+    async def delete_confirmed_rule(
+        self,
+        *,
+        rule_id: uuid.UUID,
+        actor_id: uuid.UUID,
+    ) -> dict[str, Any]:
+        deleted = await self.backend.delete_episodic_memory_rule(
+            rule_id=rule_id,
+            actor_id=actor_id,
+        )
+        log.info("episodic_memory.rule_deleted", rule_id=str(rule_id))
+        return deleted

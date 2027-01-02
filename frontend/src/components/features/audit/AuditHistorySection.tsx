@@ -1,36 +1,36 @@
 import { useMemo, useState } from 'react'
 import { formatWibDateTime } from '../../../lib/formatters'
-import type { AgentTraceEvent, AuditLogEntry, UserProfile } from '../../../types/contracts'
+import type { EpisodicMemoryMapping } from '../../../mocks/perlicaMocks'
+import type { AuditLogEntry, UserProfile } from '../../../types/contracts'
 import { EmptyState } from '../../shared/EmptyState'
 import { ErrorBanner } from '../../shared/ErrorBanner'
-import { Badge, type BadgeTone } from '../../ui/Badge'
+import { Badge } from '../../ui/Badge'
 import { Button } from '../../ui/Button'
 import { Card } from '../../ui/Card'
 import { Input } from '../../ui/Input'
 import { Select } from '../../ui/Select'
 import { Skeleton } from '../../ui/Skeleton'
 import { Table } from '../../ui/Table'
+import { Tabs } from '../../ui/Tabs'
 
 interface AuditHistorySectionProps {
   entries: AuditLogEntry[]
-  traceEvents: AgentTraceEvent[]
+  episodicMappings: EpisodicMemoryMapping[]
   users: UserProfile[]
 }
 
-const TRACE_STATUS_TONE: Record<AgentTraceEvent['status'], BadgeTone> = {
-  started: 'info',
-  completed: 'positive',
-  waiting: 'warning',
-  failed: 'critical',
-}
+type ActorKindFilter = 'all' | 'human' | 'agent'
 
 export function AuditHistorySection({
   entries,
-  traceEvents,
+  episodicMappings,
   users,
 }: AuditHistorySectionProps) {
-  const [entityFilter, setEntityFilter] = useState('all')
-  const [searchQuery, setSearchQuery] = useState('')
+  const [actorFilter, setActorFilter] = useState<ActorKindFilter>('all')
+  const [auditSearch, setAuditSearch] = useState('')
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
+
+  const [ruleSearch, setRuleSearch] = useState('')
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -42,187 +42,305 @@ export function AuditHistorySection({
     return map
   }, [users])
 
-  const entityTypes = useMemo(() => {
-    return Array.from(new Set(entries.map((entry) => entry.entityType)))
-  }, [entries])
-
   const filteredEntries = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase()
+    const query = auditSearch.trim().toLowerCase()
     return entries.filter((entry) => {
-      if (entityFilter !== 'all' && entry.entityType !== entityFilter) return false
+      const isHuman = entry.actorId !== null
+      if (actorFilter === 'human' && !isHuman) return false
+      if (actorFilter === 'agent' && isHuman) return false
       if (!query) return true
-      const actorName = entry.actorId ? (userLookup.get(entry.actorId) ?? entry.actorId) : 'System Agent'
+
+      const actorLabel = entry.actorId
+        ? (userLookup.get(entry.actorId) ?? entry.actorId)
+        : String(entry.metadata.agentName ?? 'AI Agent')
       return (
         entry.action.toLowerCase().includes(query) ||
         entry.entityType.toLowerCase().includes(query) ||
         (entry.entityId ?? '').toLowerCase().includes(query) ||
-        actorName.toLowerCase().includes(query)
+        actorLabel.toLowerCase().includes(query)
       )
     })
-  }, [entries, entityFilter, searchQuery, userLookup])
+  }, [actorFilter, auditSearch, entries, userLookup])
 
-  function handleReset(): void {
-    setError(null)
-    setEntityFilter('all')
-    setSearchQuery('')
-    setIsRefreshing(true)
-    window.setTimeout(() => setIsRefreshing(false), 250)
+  const filteredRules = useMemo(() => {
+    const query = ruleSearch.trim().toLowerCase()
+    if (!query) return episodicMappings
+    return episodicMappings.filter(
+      (rule) =>
+        rule.keyword.toLowerCase().includes(query) ||
+        rule.assignedCategory.toLowerCase().includes(query) ||
+        rule.sourceActionId.toLowerCase().includes(query) ||
+        rule.description.toLowerCase().includes(query),
+    )
+  }, [episodicMappings, ruleSearch])
+
+  function toggleExpanded(id: string): void {
+    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }))
   }
 
-  return (
-    <div className="space-y-6">
+  function handleResetAuditFilters(): void {
+    setError(null)
+    setActorFilter('all')
+    setAuditSearch('')
+    setIsRefreshing(true)
+    window.setTimeout(() => setIsRefreshing(false), 220)
+  }
+
+  function handleResetRuleSearch(): void {
+    setError(null)
+    setRuleSearch('')
+  }
+
+  const auditTrailTab = (
+    <div className="space-y-4">
       <div className="grid gap-4 md:grid-cols-3">
         <Input
-          id="audit-search"
-          label="Search action, actor, or entity"
-          onChange={(event) => setSearchQuery(event.currentTarget.value)}
-          placeholder="e.g. approval.approved or Siti"
-          value={searchQuery}
+          id="audit-trail-search"
+          label="Search event, actor, or entity"
+          onChange={(event) => setAuditSearch(event.currentTarget.value)}
+          placeholder="e.g. ACTION_APPROVED or SELF_HEALING"
+          value={auditSearch}
         />
         <Select
-          id="audit-entity-filter"
-          label="Entity type"
-          onChange={(event) => setEntityFilter(event.currentTarget.value)}
-          value={entityFilter}
+          id="audit-actor-filter"
+          label="Actor filter"
+          onChange={(event) => setActorFilter(event.currentTarget.value as ActorKindFilter)}
+          value={actorFilter}
         >
-          <option value="all">All entity types ({entries.length})</option>
-          {entityTypes.map((entityType) => (
-            <option key={entityType} value={entityType}>
-              {entityType}
-            </option>
-          ))}
+          <option value="all">All actors ({entries.length})</option>
+          <option value="human">Human operators</option>
+          <option value="agent">AI Agents</option>
         </Select>
         <div className="flex items-end">
-          <Button onClick={handleReset} variant="secondary">
-            Reset audit filters
+          <Button onClick={handleResetAuditFilters} variant="secondary">
+            Refresh audit log
           </Button>
         </div>
       </div>
 
+      {isRefreshing ? (
+        <div className="space-y-3">
+          <Skeleton className="h-24" label="Loading audit trail rows" />
+          <Skeleton className="h-24" label="Loading audit metadata" />
+        </div>
+      ) : filteredEntries.length === 0 ? (
+        <Card>
+          <EmptyState
+            action={
+              <Button onClick={handleResetAuditFilters} variant="secondary">
+                Show all audit events
+              </Button>
+            }
+            description="No audit trail events match the selected actor filter or search query."
+            title="No matching audit events"
+          />
+        </Card>
+      ) : (
+        <Card className="p-0">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-5 py-4">
+            <div>
+              <h2 className="text-base font-semibold text-[var(--text-primary)]">
+                Immutable Audit Trail
+              </h2>
+              <p className="text-sm text-[var(--text-secondary)]">
+                Chronological ledger of Human approvals and AI Agent executions.
+              </p>
+            </div>
+            <Badge tone="neutral">
+              <span className="tabular-nums">{filteredEntries.length} event(s)</span>
+            </Badge>
+          </div>
+
+          <ul className="divide-y divide-zinc-200/60 dark:divide-zinc-700/60">
+            {filteredEntries.map((entry) => {
+              const isHuman = entry.actorId !== null
+              const actorName = entry.actorId
+                ? (userLookup.get(entry.actorId) ?? entry.actorId)
+                : String(entry.metadata.agentName ?? 'Perlica AI Agent')
+              const isExpanded = Boolean(expandedIds[entry.id])
+
+              return (
+                <li className="px-5 py-4" key={entry.id}>
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge tone={isHuman ? 'info' : 'positive'}>
+                          {isHuman ? 'Human' : 'AI Agent'}
+                        </Badge>
+                        <span className="font-mono text-sm font-semibold text-[var(--text-primary)]">
+                          {entry.action}
+                        </span>
+                        <span className="text-xs text-[var(--text-secondary)]">
+                          by {actorName}
+                        </span>
+                      </div>
+                      <p className="text-xs text-[var(--text-secondary)]">
+                        Entity: <span className="font-mono">{entry.entityType}</span>
+                        {entry.entityId ? ` (${entry.entityId})` : ''}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-3">
+                      <span className="font-mono text-xs tabular-nums text-[var(--text-secondary)]">
+                        {formatWibDateTime(entry.occurredAt)}
+                      </span>
+                      <Button
+                        aria-expanded={isExpanded}
+                        onClick={() => toggleExpanded(entry.id)}
+                        variant="quiet"
+                      >
+                        {isExpanded ? 'Hide JSON' : 'Inspect JSON'}
+                      </Button>
+                    </div>
+                  </div>
+
+                  {isExpanded && (
+                    <pre className="mt-3 overflow-x-auto rounded-md border border-[var(--border)] bg-[var(--surface-muted)] p-3 font-mono text-xs text-[var(--text-primary)]">
+                      {JSON.stringify(
+                        {
+                          id: entry.id,
+                          actorKind: isHuman ? 'Human' : 'AI Agent',
+                          actor: actorName,
+                          action: entry.action,
+                          entityType: entry.entityType,
+                          entityId: entry.entityId,
+                          occurredAt: entry.occurredAt,
+                          metadata: entry.metadata,
+                        },
+                        null,
+                        2,
+                      )}
+                    </pre>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        </Card>
+      )}
+    </div>
+  )
+
+  const episodicMemoryTab = (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div className="w-full max-w-sm">
+          <Input
+            id="episodic-rule-search"
+            label="Search keyword, category, or source action"
+            onChange={(event) => setRuleSearch(event.currentTarget.value)}
+            placeholder="e.g. PERTAMINA or Wholesale Sales"
+            value={ruleSearch}
+          />
+        </div>
+        {ruleSearch && (
+          <Button onClick={handleResetRuleSearch} variant="secondary">
+            Clear search
+          </Button>
+        )}
+      </div>
+
+      {isRefreshing ? (
+        <Skeleton className="h-44" label="Loading episodic memory rules" />
+      ) : filteredRules.length === 0 ? (
+        <Card>
+          <EmptyState
+            action={
+              <Button onClick={handleResetRuleSearch} variant="secondary">
+                Show all episodic rules
+              </Button>
+            }
+            description="No learned keyword mappings match your search filter."
+            title="No matching episodic rules"
+          />
+        </Card>
+      ) : (
+        <Card>
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-semibold text-[var(--text-primary)]">
+                Episodic Memory Rules
+              </h2>
+              <p className="text-sm text-[var(--text-secondary)]">
+                Learned keyword-to-category mappings promoted from HITL approvals.
+              </p>
+            </div>
+            <Badge tone="neutral">
+              <span className="tabular-nums">{filteredRules.length} rule(s)</span>
+            </Badge>
+          </div>
+
+          <Table caption="Episodic memory keyword to category mappings">
+            <thead>
+              <tr>
+                <th scope="col">Keyword</th>
+                <th scope="col">Assigned Category</th>
+                <th scope="col">Type</th>
+                <th scope="col">Source Action</th>
+                <th scope="col">Created (WIB)</th>
+                <th scope="col">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredRules.map((rule) => (
+                <tr key={rule.id}>
+                  <td className="font-mono text-xs font-semibold text-[var(--text-primary)]">
+                    {rule.keyword}
+                  </td>
+                  <td>
+                    <p className="text-sm font-medium text-[var(--text-primary)]">
+                      {rule.assignedCategory}
+                    </p>
+                    <p className="text-xs text-[var(--text-secondary)]">{rule.description}</p>
+                  </td>
+                  <td>
+                    <Badge tone={rule.direction === 'income' ? 'positive' : 'neutral'}>
+                      {rule.direction}
+                    </Badge>
+                  </td>
+                  <td className="font-mono text-xs text-[var(--text-secondary)]">
+                    {rule.sourceActionId}
+                  </td>
+                  <td className="font-mono text-xs tabular-nums text-[var(--text-secondary)]">
+                    {formatWibDateTime(rule.createdAt)}
+                  </td>
+                  <td>
+                    <Badge tone={rule.enabled ? 'positive' : 'warning'}>
+                      {rule.enabled ? 'Active' : 'Paused'}
+                    </Badge>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </Table>
+        </Card>
+      )}
+    </div>
+  )
+
+  return (
+    <div className="space-y-6">
       {error && (
         <ErrorBanner
           message={error}
           onDismiss={() => setError(null)}
-          title="Unable to load audit log"
+          title="Unable to load audit data"
         />
       )}
 
-      {isRefreshing ? (
-        <div className="space-y-3">
-          <Skeleton className="h-32" label="Loading audit log entries" />
-          <Skeleton className="h-32" label="Loading agent trace sequence" />
-        </div>
-      ) : (
-        <>
-          <Card>
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-base font-semibold text-[var(--text-primary)]">
-                  Immutable Audit Trail
-                </h2>
-                <p className="text-sm text-[var(--text-secondary)]">
-                  Chronological record of uploads, ledger approvals, anomaly detections, and settings checks.
-                </p>
-              </div>
-              <Badge tone="neutral">
-                <span className="tabular-nums">{filteredEntries.length} event(s)</span>
-              </Badge>
-            </div>
-
-            {filteredEntries.length === 0 ? (
-              <EmptyState
-                action={
-                  <Button onClick={handleReset} variant="secondary">
-                    Show all audit events
-                  </Button>
-                }
-                description="No audit entries match the current search or entity filter."
-                title="No matching audit events"
-              />
-            ) : (
-              <Table caption="Audit log history">
-                <thead>
-                  <tr>
-                    <th scope="col">Timestamp (WIB)</th>
-                    <th scope="col">Actor</th>
-                    <th scope="col">Action</th>
-                    <th scope="col">Entity</th>
-                    <th scope="col">Metadata</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredEntries.map((entry) => (
-                    <tr key={entry.id}>
-                      <td className="tabular-nums text-sm text-[var(--text-secondary)]">
-                        {formatWibDateTime(entry.occurredAt)}
-                      </td>
-                      <td className="text-sm font-medium text-[var(--text-primary)]">
-                        {entry.actorId
-                          ? (userLookup.get(entry.actorId) ?? entry.actorId)
-                          : 'Perlica System Agent'}
-                      </td>
-                      <td className="font-mono text-xs text-[var(--text-primary)]">
-                        {entry.action}
-                      </td>
-                      <td className="text-sm text-[var(--text-secondary)]">
-                        <span className="font-mono text-xs">{entry.entityType}</span>
-                        {entry.entityId ? ` (${entry.entityId})` : ''}
-                      </td>
-                      <td className="font-mono text-xs text-[var(--text-secondary)]">
-                        {JSON.stringify(entry.metadata)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </Table>
-            )}
-          </Card>
-
-          <Card>
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-base font-semibold text-[var(--text-primary)]">
-                  Latest AI Orchestration Trace
-                </h2>
-                <p className="text-sm text-[var(--text-secondary)]">
-                  Step-by-step execution log for run <span className="font-mono">run-dec-close-2026</span>.
-                </p>
-              </div>
-              <Badge tone="info">
-                <span className="tabular-nums">{traceEvents.length} steps</span>
-              </Badge>
-            </div>
-            <Table caption="Agent execution trace sequence">
-              <thead>
-                <tr>
-                  <th scope="col">Time (WIB)</th>
-                  <th scope="col">Kind</th>
-                  <th scope="col">Actor</th>
-                  <th scope="col">Message</th>
-                  <th scope="col">Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {traceEvents.map((trace) => (
-                  <tr key={trace.id}>
-                    <td className="tabular-nums text-sm text-[var(--text-secondary)]">
-                      {formatWibDateTime(trace.occurredAt)}
-                    </td>
-                    <td>
-                      <Badge tone="neutral">{trace.kind}</Badge>
-                    </td>
-                    <td className="text-sm font-medium text-[var(--text-primary)]">{trace.actor}</td>
-                    <td className="text-sm text-[var(--text-secondary)]">{trace.message}</td>
-                    <td>
-                      <Badge tone={TRACE_STATUS_TONE[trace.status]}>{trace.status}</Badge>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </Table>
-          </Card>
-        </>
-      )}
+      <Tabs
+        items={[
+          {
+            label: `Immutable Audit Trail (${entries.length})`,
+            content: auditTrailTab,
+          },
+          {
+            label: `Episodic Memory Rules (${episodicMappings.length})`,
+            content: episodicMemoryTab,
+          },
+        ]}
+        label="Audit trail and episodic memory tabs"
+      />
     </div>
   )
 }

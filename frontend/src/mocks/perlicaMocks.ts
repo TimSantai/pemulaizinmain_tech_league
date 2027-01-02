@@ -781,3 +781,284 @@ export function buildMockAiProviderTestResult(
     },
   }
 }
+
+export interface ApprovalLedgerLinePreview {
+  accountCode: string
+  accountName: string
+  debit: number
+  credit: number
+}
+
+export interface ApprovalClarificationDraft {
+  rawDescription: string
+  amountIdr: number
+  suggestedCategory: string
+  direction: 'income' | 'expense'
+  keyword: string
+  saveRuleToEpisodicMemory: boolean
+}
+
+export interface ApprovalPolicyDraft {
+  targetCategory: string
+  thresholdIdr: number
+  enforcementRule: string
+}
+
+export interface ApprovalInboxItem extends PendingAction {
+  reasoningSummary: string
+  ledgerLines?: ApprovalLedgerLinePreview[]
+  clarificationDraft?: ApprovalClarificationDraft
+  policyDraft?: ApprovalPolicyDraft
+  rejectionReason?: string
+  decidedBy?: string
+  decidedAt?: string
+}
+
+export interface EpisodicMemoryMapping {
+  id: string
+  keyword: string
+  assignedCategory: string
+  direction: 'income' | 'expense'
+  sourceActionId: string
+  description: string
+  createdAt: string
+  enabled: boolean
+}
+
+export const APPROVAL_CATEGORY_OPTIONS = [
+  'Wholesale Sales',
+  'Fleet Fuel & Diesel',
+  'Warehouse Overtime',
+  'Wholesale Inventory',
+  'Packaging & Supplies',
+  'Utilities & Warehouse Rent',
+  'Driver Meal & Toll Allowance',
+] as const
+
+export const approvalInboxItems: ApprovalInboxItem[] = [
+  {
+    id: 'act-2026-12-01',
+    actionType: 'approve_ledger',
+    summary: 'Post accrued December warehouse overtime journal (OT-DEC-2026, IDR 19,800,000) to general ledger.',
+    requestedBy: 'Perlica Ledger Agent',
+    requestedAt: '2026-12-30T15:10:00+07:00',
+    status: 'pending',
+    reasoningSummary:
+      'Matched 42 night-shift biometric attendance logs from Depot Cibitung against December payroll accrual. Total exceeds the IDR 15,000,000 weekly threshold, triggering mandatory HITL sign-off.',
+    ledgerLines: [
+      {
+        accountCode: '5302',
+        accountName: 'Warehouse Overtime Labor',
+        debit: 19_800_000,
+        credit: 0,
+      },
+      {
+        accountCode: '2104',
+        accountName: 'Accrued Payroll & Overtime Payable',
+        debit: 0,
+        credit: 19_800_000,
+      },
+    ],
+  },
+  {
+    id: 'act-2026-12-02',
+    actionType: 'clarify_transaction',
+    summary: 'Clarify unmapped bank transfer "TRF E-BANKING DB 2912 ?? PAK DARMA" (IDR 7,450,000).',
+    requestedBy: 'Perlica Anomaly Agent',
+    requestedAt: '2026-12-30T15:45:00+07:00',
+    status: 'pending',
+    reasoningSummary:
+      'No matching vendor invoice found in December payables. Counterparty memo references "PAK DARMA", which previously appeared on ad-hoc driver toll and fleet repair reimbursements.',
+    clarificationDraft: {
+      rawDescription: 'TRF E-BANKING DB 2912/FTSCY/WS95011 ?? PAK DARMA',
+      amountIdr: 7_450_000,
+      suggestedCategory: 'Driver Meal & Toll Allowance',
+      direction: 'expense',
+      keyword: 'PAK DARMA',
+      saveRuleToEpisodicMemory: true,
+    },
+  },
+  {
+    id: 'act-2026-12-03',
+    actionType: 'policy_recommendation',
+    summary: 'Cap single-truck diesel reimbursement at IDR 3,200,000 per trip and require plate-number OCR before payout.',
+    requestedBy: 'Perlica Governance Agent',
+    requestedAt: '2026-12-31T09:05:00+07:00',
+    status: 'pending',
+    reasoningSummary:
+      'December Fleet Fuel & Diesel spend rose +123.8% (IDR 94,000,000 vs IDR 42,000,000 in November). Three manual petty-cash claims lacked vehicle plate verification.',
+    policyDraft: {
+      targetCategory: 'Fleet Fuel & Diesel',
+      thresholdIdr: 3_200_000,
+      enforcementRule: 'Require vehicle plate OCR and cap unapproved single-trip diesel payouts at IDR 3,200,000.',
+    },
+  },
+  {
+    id: 'act-2026-12-04',
+    actionType: 'approve_ledger',
+    summary: 'Post PT Wilmar Nabati inventory restock journal (PO-WIL-9031, IDR 64,200,000) with 11% PPN split.',
+    requestedBy: 'Perlica Ledger Agent',
+    requestedAt: '2026-12-29T14:00:00+07:00',
+    status: 'approved',
+    reasoningSummary:
+      'Verified tax invoice (Faktur Pajak) against BCA corporate statement debit and split 11% PPN Masukan into account 1402.',
+    decidedBy: 'Siti Rahmawati (Ops Manager)',
+    decidedAt: '2026-12-29T14:25:00+07:00',
+    ledgerLines: [
+      {
+        accountCode: '1301',
+        accountName: 'Merchandise Inventory',
+        debit: 57_837_838,
+        credit: 0,
+      },
+      {
+        accountCode: '1402',
+        accountName: 'Prepaid VAT (PPN Masukan)',
+        debit: 6_362_162,
+        credit: 0,
+      },
+      {
+        accountCode: '1101',
+        accountName: 'Cash in Bank - BCA Operational',
+        debit: 0,
+        credit: 64_200_000,
+      },
+    ],
+  },
+  {
+    id: 'act-2026-12-05',
+    actionType: 'clarify_transaction',
+    summary: 'Reject duplicate petty-cash fuel claim for Depot Cibitung (IDR 18,750,000).',
+    requestedBy: 'Perlica Self-Healing Agent',
+    requestedAt: '2026-12-28T18:10:00+07:00',
+    status: 'rejected',
+    reasoningSummary:
+      'Detected identical IDR 18,750,000 Pertamina Dex refill already settled via Fleet Card Export on 2026-12-28.',
+    rejectionReason: 'Duplicate entry already posted under FUEL-DEC-044 via corporate fleet card.',
+    decidedBy: 'Hendra Wijaya (Owner)',
+    decidedAt: '2026-12-28T18:35:00+07:00',
+    clarificationDraft: {
+      rawDescription: 'DUPLICATE: Pertamina Dex bulk fleet refill - Depot Cibitung',
+      amountIdr: 18_750_000,
+      suggestedCategory: 'Fleet Fuel & Diesel',
+      direction: 'expense',
+      keyword: 'PERTAMINA DEX CIBITUNG',
+      saveRuleToEpisodicMemory: false,
+    },
+  },
+]
+
+export const episodicMemoryMappings: EpisodicMemoryMapping[] = [
+  {
+    id: 'epm-01',
+    keyword: 'PERTAMINA DEX CIBITUNG',
+    assignedCategory: 'Fleet Fuel & Diesel',
+    direction: 'expense',
+    sourceActionId: 'act-2026-12-03',
+    description: 'Auto-classify Pertamina Dex Cibitung refills with valid plate numbers under 5203 Fleet Fuel & Diesel.',
+    createdAt: '2026-11-18T10:00:00+07:00',
+    enabled: true,
+  },
+  {
+    id: 'epm-02',
+    keyword: 'PT WILMAR NABATI',
+    assignedCategory: 'Wholesale Inventory',
+    direction: 'expense',
+    sourceActionId: 'act-2026-12-04',
+    description: 'Map PT Wilmar Nabati cooking oil invoices to Merchandise Inventory with 11% PPN Masukan split.',
+    createdAt: '2026-10-05T09:20:00+07:00',
+    enabled: true,
+  },
+  {
+    id: 'epm-03',
+    keyword: 'TOKO SEMBAKO MAKMUR',
+    assignedCategory: 'Wholesale Sales',
+    direction: 'income',
+    sourceActionId: 'act-2026-11-19',
+    description: 'Recognize incoming BCA transfers from Toko Sembako Makmur as Wholesale Distribution Revenue.',
+    createdAt: '2026-11-19T13:40:00+07:00',
+    enabled: true,
+  },
+  {
+    id: 'epm-04',
+    keyword: 'QRIS BATCH UNMAPPED',
+    assignedCategory: 'Wholesale Sales',
+    direction: 'income',
+    sourceActionId: 'act-2026-12-02',
+    description: 'Hold unmapped QRIS merchant settlements in needs_review until outlet ID matches retail directory.',
+    createdAt: '2026-12-01T16:00:00+07:00',
+    enabled: false,
+  },
+]
+
+export const auditTrailEntries: AuditLogEntry[] = [
+  {
+    id: 'aud-hitl-01',
+    actorId: null,
+    action: 'SELF_HEALING_COMPLETED',
+    entityType: 'upload_batch',
+    entityId: 'batch-2026-12-a',
+    occurredAt: '2026-12-29T16:41:12+07:00',
+    metadata: {
+      actorKind: 'AI Agent',
+      agentName: 'Perlica Self-Healing Agent',
+      repairedRows: 4,
+      isolatedDuplicates: 2,
+    },
+  },
+  {
+    id: 'aud-hitl-02',
+    actorId: 'usr-ops-02',
+    action: 'ACTION_APPROVED',
+    entityType: 'pending_action',
+    entityId: 'act-2026-12-04',
+    occurredAt: '2026-12-29T14:25:00+07:00',
+    metadata: {
+      actorKind: 'Human',
+      role: 'Ops Manager',
+      journalEntryId: 'je-2026-12-003',
+      amountIdr: 64_200_000,
+    },
+  },
+  {
+    id: 'aud-hitl-03',
+    actorId: 'usr-owner-01',
+    action: 'ACTION_REJECTED',
+    entityType: 'pending_action',
+    entityId: 'act-2026-12-05',
+    occurredAt: '2026-12-28T18:35:00+07:00',
+    metadata: {
+      actorKind: 'Human',
+      role: 'Owner',
+      reason: 'Duplicate entry already posted under FUEL-DEC-044.',
+    },
+  },
+  {
+    id: 'aud-hitl-04',
+    actorId: null,
+    action: 'ANOMALY_FLAGGED',
+    entityType: 'cashflow_insight',
+    entityId: 'cf-2026-12-net',
+    occurredAt: '2026-12-30T15:45:00+07:00',
+    metadata: {
+      actorKind: 'AI Agent',
+      agentName: 'Perlica Anomaly Agent',
+      fuelSpikeRatio: 1.238,
+      overtimeSpikeRatio: 1.214,
+    },
+  },
+  {
+    id: 'aud-hitl-05',
+    actorId: 'usr-owner-01',
+    action: 'AI_PROVIDER_VERIFIED',
+    entityType: 'ai_provider_settings',
+    entityId: 'google-gemini-2.5-flash',
+    occurredAt: '2026-12-31T08:50:00+07:00',
+    metadata: {
+      actorKind: 'Human',
+      role: 'Owner',
+      primaryProvider: 'google',
+      fallbackProvider: 'groq',
+    },
+  },
+]

@@ -1,100 +1,68 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ApprovalsQueueSection } from '../components/features/approvals/ApprovalsQueueSection'
 import { PageHeader } from '../components/shared/PageHeader'
 import { Badge } from '../components/ui/Badge'
-import { useAuth } from '../hooks/authContext'
+import { Card } from '../components/ui/Card'
+import { Select } from '../components/ui/Select'
 import { buttonStyles } from '../lib/buttonStyles'
 import {
-  approvePendingAction,
-  fetchEpisodicMemoryList,
-  fetchPendingActionsList,
-  rejectPendingAction,
-} from '../lib/perlicaApi'
-import { episodicRules as mockRules, pendingActions as mockActions } from '../mocks/perlicaMocks'
-import type { EpisodicRule, PendingAction } from '../types/contracts'
+  approvalInboxItems,
+  DEMO_USER_ROLE_LABELS,
+  demoUsers,
+} from '../mocks/perlicaMocks'
 
 export function ApprovalsPage() {
-  const { getAccessToken, profile } = useAuth()
-  const [actions, setActions] = useState<PendingAction[]>([])
-  const [rules, setRules] = useState<EpisodicRule[]>([])
-  const [isLoading, setIsLoading] = useState(true)
-  const [isLive, setIsLive] = useState(true)
+  const [activeUserId, setActiveUserId] = useState<string>(demoUsers[0]?.id ?? 'usr-owner-01')
 
-  const canApprove = profile?.permissions.can_approve ?? false
-
-  const loadData = useCallback(async () => {
-    setIsLoading(true)
-    try {
-      const [liveActions, liveRules] = await Promise.all([
-        fetchPendingActionsList(getAccessToken),
-        fetchEpisodicMemoryList(getAccessToken),
-      ])
-      setActions(liveActions)
-      setRules(liveRules)
-      setIsLive(true)
-    } catch {
-      setActions(mockActions)
-      setRules(mockRules)
-      setIsLive(false)
-    } finally {
-      setIsLoading(false)
-    }
-  }, [getAccessToken])
-
-  useEffect(() => {
-    let active = true
-    async function init() {
-      try {
-        const [liveActions, liveRules] = await Promise.all([
-          fetchPendingActionsList(getAccessToken),
-          fetchEpisodicMemoryList(getAccessToken),
-        ])
-        if (!active) return
-        setActions(liveActions)
-        setRules(liveRules)
-        setIsLive(true)
-      } catch {
-        if (!active) return
-        setActions(mockActions)
-        setRules(mockRules)
-        setIsLive(false)
-      } finally {
-        if (active) setIsLoading(false)
-      }
-    }
-    void init()
-    return () => {
-      active = false
-    }
-  }, [getAccessToken])
+  const activeUser = demoUsers.find((user) => user.id === activeUserId) ?? demoUsers[0]
+  const activeRoleLabel = activeUser
+    ? (DEMO_USER_ROLE_LABELS[activeUser.id] ?? activeUser.role)
+    : 'Owner'
+  const canDecide = activeUser?.role === 'owner' || activeUser?.role === 'ops_manager'
 
   return (
     <div className="page-content">
       <PageHeader
         actions={
-          <div className="flex items-center gap-2">
-            <Badge tone={isLive ? 'positive' : 'neutral'}>
-              {isLive ? 'Live backend' : 'Sample fallback'}
-            </Badge>
-            <Link className={buttonStyles('secondary')} to="/ledger">
-              Inspect general ledger
-            </Link>
-          </div>
+          <Link className={buttonStyles('secondary')} to="/audit">
+            View audit trail
+          </Link>
         }
-        description="Approve or reject AI-proposed journal postings, transaction clarifications, and spending policies."
+        description="Human-in-the-loop approval inbox for double-entry journals, ambiguous transactions, and spending policy recommendations."
         eyebrow="Governance"
-        title="Approvals & Episodic Rules"
+        title="Approval Inbox (HITL)"
       />
 
+      <Card>
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div className="w-full max-w-sm">
+            <Select
+              id="approvals-active-demo-user"
+              label="Active demo operator (RBAC preview)"
+              onChange={(event) => setActiveUserId(event.currentTarget.value)}
+              value={activeUserId}
+            >
+              {demoUsers.map((user) => (
+                <option key={user.id} value={user.id}>
+                  {user.displayName}
+                </option>
+              ))}
+            </Select>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-sm text-[var(--text-secondary)]">Approval authority:</span>
+            <Badge tone={canDecide ? 'positive' : 'info'}>
+              {canDecide ? `${activeRoleLabel} (Can approve)` : `${activeRoleLabel} (Read only)`}
+            </Badge>
+          </div>
+        </div>
+      </Card>
+
       <ApprovalsQueueSection
-        canApprove={isLive ? canApprove : true}
-        initialActions={actions}
-        initialRules={rules}
-        isLoading={isLoading}
-        onApprove={isLive ? (id) => approvePendingAction(id, getAccessToken) : undefined}
-        onReject={isLive ? (id) => rejectPendingAction(id, getAccessToken) : undefined}
-        onReload={loadData}
+        activeRoleLabel={activeRoleLabel}
+        canDecide={canDecide}
+        initialItems={approvalInboxItems}
       />
     </div>
   )
